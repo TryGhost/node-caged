@@ -41,7 +41,7 @@ env:
 jobs:
   plan:
     name: Plan
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
       packages: read
@@ -164,7 +164,7 @@ jobs:
   publish-image:
     name: Publish image ${{ matrix.version }}
     needs: [plan, build]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
       packages: write
@@ -216,7 +216,7 @@ jobs:
   release:
     name: Release ${{ matrix.version }}
     needs: [plan, build]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
       id-token: write
