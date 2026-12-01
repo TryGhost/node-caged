@@ -48,7 +48,8 @@ installed so Node 26+ includes Temporal, as the official binaries do.
 [`versions.env`](versions.env) lists the release built for each supported
 major (24 and 26), and Renovate bumps it as Node releases.
 [`build.yml`](.github/workflows/build.yml) builds natively on amd64 and arm64
-runners:
+runners, the org's 16-core larger runners (about half an hour per build)
+except for pull requests from forks, which use the standard free ones:
 
 - On a pull request it only validates, building the versions it changes
   (all of them if it changes the build itself) without pushing anything.
