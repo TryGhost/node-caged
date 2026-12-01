@@ -120,11 +120,12 @@ jobs:
     name: Build ${{ matrix.version }} (${{ matrix.platform.arch }})
     needs: plan
     if: needs.plan.outputs.versions != '[]'
-    # Publishing builds get the org's 16-core larger runners so a release is
-    # out sooner; pull requests (forks included) validate on the standard free
-    # runners, so they can't run up the bill. The compile runs in a Debian
-    # container, so the runner's own OS doesn't matter.
-    runs-on: ${{ needs.plan.outputs.publish == 'true' && matrix.platform.publish_runner || matrix.platform.runner }}
+    # The org's 16-core larger runners compile in about half an hour instead
+    # of two, for publishing builds and same-repo pull requests (Renovate's
+    # bumps) alike. Pull requests from forks run on the standard free runners,
+    # so they can't run up the bill. The compile runs in a Debian container, so
+    # the runner's own OS doesn't matter.
+    runs-on: ${{ github.event.pull_request.head.repo.fork && matrix.platform.standard_runner || matrix.platform.larger_runner }}
     # Compiling Node takes a couple of hours on a standard runner.
     timeout-minutes: 330
     permissions:
@@ -135,8 +136,8 @@ jobs:
       matrix:
         version: ${{ fromJSON(needs.plan.outputs.versions) }}
         platform:
-          - { arch: amd64, node_arch: x64, runner: ubuntu-24.04, publish_runner: ubuntu-latest-16-cores }
-          - { arch: arm64, node_arch: arm64, runner: ubuntu-24.04-arm, publish_runner: ubuntu-26.04-arm64-16-cores }
+          - { arch: amd64, node_arch: x64, larger_runner: ubuntu-latest-16-cores, standard_runner: ubuntu-24.04 }
+          - { arch: arm64, node_arch: arm64, larger_runner: ubuntu-26.04-arm64-16-cores, standard_runner: ubuntu-24.04-arm }
     env:
       NODE_VERSION: ${{ matrix.version }}
       NODE_ARCH: ${{ matrix.platform.node_arch }}
