@@ -27,7 +27,7 @@ ARG NODE_VERSION
 ARG RUST_VERSION
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        build-essential ca-certificates curl dirmngr gnupg python3 xz-utils \
+        build-essential ca-certificates curl dirmngr gnupg ninja-build python3 xz-utils \
     && rm -rf /var/lib/apt/lists/*
 
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
@@ -55,7 +55,10 @@ RUN set -eux; \
     tar -xJf "node-v${NODE_VERSION}.tar.xz" --strip-components=1; \
     rm "node-v${NODE_VERSION}.tar.xz" SHASUMS256.txt SHASUMS256.txt.asc
 
-RUN ./configure --prefix=/usr/local --experimental-enable-pointer-compression \
+# --ninja: make hands the build to Ninja (passing -j on), whose [done/total]
+# step counter shows how far along the build is in the log. Same compiler
+# flags as the Make build.
+RUN ./configure --ninja --prefix=/usr/local --experimental-enable-pointer-compression \
     && make -j"$(nproc)" \
     && make install DESTDIR=/out \
     && [ "$(/out/usr/local/bin/node -p 'process.config.variables.v8_enable_pointer_compression')" = 1 ]
