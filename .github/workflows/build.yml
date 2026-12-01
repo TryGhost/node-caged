@@ -151,15 +151,16 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # Compiling takes hours, so the built tree is cached per version, arch and
-      # build inputs: the Dockerfile up to the dist stage (less the Corepack pin,
-      # which only the image uses) and the release keys. A change to the image
+      # build inputs: the Dockerfile through the dist stage (stopping before the
+      # image stage, and less the Corepack pin, which only the image uses) and
+      # the release keys. A change to the image
       # stage then rebuilds in minutes. Caches are per branch, so a pull
       # request's compile isn't visible to main.
       - name: Cache key
         id: key
         run: |
           set -euo pipefail
-          hash=$(sed '/^FROM scratch AS dist/q' Dockerfile | grep -v '^ARG COREPACK_VERSION=' | cat - keys/node.keys | sha256sum | cut -c1-16)
+          hash=$(awk '/^FROM .* AS image$/{exit} {print}' Dockerfile | grep -v '^ARG COREPACK_VERSION=' | cat - keys/node.keys | sha256sum | cut -c1-16)
           echo "key=node-dist-${NODE_VERSION}-${{ matrix.platform.arch }}-${hash}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
