@@ -46,11 +46,16 @@ Debian trixie with `--experimental-enable-pointer-compression`. Rust is
 installed so Node 26+ includes Temporal, as the official binaries do.
 
 [`versions.env`](versions.env) lists the release built for each supported
-major (24 and 26), and Renovate bumps it as Node releases. A pull request that
-changes it runs [`build.yml`](.github/workflows/build.yml), which builds and
-publishes any listed version that isn't published yet, natively on amd64 and
-arm64 runners. Dispatch it by hand with `versions` to build specific releases,
-or `force` to rebuild.
+major (24 and 26), and Renovate bumps it as Node releases.
+[`build.yml`](.github/workflows/build.yml) builds natively on amd64 and arm64
+runners:
+
+- On a pull request it only validates, building the versions it changes
+  (all of them if it changes the build itself) without pushing anything.
+- When a `versions.env` change merges to `main`, it publishes any listed
+  version that isn't published yet.
+- Dispatch it by hand with `versions` to build specific releases, or `force`
+  to rebuild one that's published (for example after a Dockerfile change).
 
 ## Caveats
 
