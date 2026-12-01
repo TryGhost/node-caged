@@ -81,7 +81,7 @@ COPY --from=dist / /usr/local/
 
 # Corepack at a pinned version on every Node: 24 bundles one, 25+ doesn't. No
 # Yarn - the official images add Yarn 1 here; package managers come from
-# Corepack instead.
+# Corepack instead (its yarn/pnpm shims fetch one on first use).
 RUN set -eux; \
     ln -s /usr/local/bin/node /usr/local/bin/nodejs; \
     npm install -g "corepack@${COREPACK_VERSION}"; \
@@ -92,8 +92,7 @@ RUN set -eux; \
     [ "$(node --version)" = "v${NODE_VERSION}" ]; \
     [ "$(node -p 'process.config.variables.v8_enable_pointer_compression')" = 1 ]; \
     npm --version; \
-    [ "$(corepack --version)" = "${COREPACK_VERSION}" ]; \
-    if command -v yarn || command -v yarnpkg; then exit 1; fi
+    [ "$(corepack --version)" = "${COREPACK_VERSION}" ]
 
 COPY docker-entrypoint.sh /usr/local/bin/
 ENTRYPOINT ["docker-entrypoint.sh"]

@@ -150,7 +150,26 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Compiling takes hours, so the built tree is cached per version, arch and
+      # build inputs: the Dockerfile up to the dist stage (less the Corepack pin,
+      # which only the image uses) and the release keys. A change to the image
+      # stage then rebuilds in minutes. Caches are per branch, so a pull
+      # request's compile isn't visible to main.
+      - name: Cache key
+        id: key
+        run: |
+          set -euo pipefail
+          hash=$(sed '/^FROM scratch AS dist/q' Dockerfile | grep -v '^ARG COREPACK_VERSION=' | cat - keys/node.keys | sha256sum | cut -c1-16)
+          echo "key=node-dist-${NODE_VERSION}-${{ matrix.platform.arch }}-${hash}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        id: cache
+        with:
+          path: dist
+          key: ${{ steps.key.outputs.key }}
+
       - name: Build Node
+        if: steps.cache.outputs.cache-hit != 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
@@ -158,6 +177,30 @@ jobs:
           platforms: linux/${{ matrix.platform.arch }}
           build-args: NODE_VERSION=${{ matrix.version }}
           outputs: type=local,dest=dist
+
+      # Saved and uploaded straight away, so a failure further on doesn't throw
+      # the compile away.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: dist
+          key: ${{ steps.key.outputs.key }}
+
+      - name: Package tarball
+        if: needs.plan.outputs.publish == 'true'
+        run: |
+          set -euo pipefail
+          name="node-v${NODE_VERSION}-caged-linux-${NODE_ARCH}"
+          mkdir "$name"
+          cp -a dist/. "$name/"
+          tar -cJf "$name.tar.xz" "$name"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: needs.plan.outputs.publish == 'true'
+        with:
+          name: tarball-${{ matrix.version }}-${{ matrix.platform.arch }}
+          path: node-v${{ matrix.version }}-caged-linux-${{ matrix.platform.node_arch }}.tar.xz
+          if-no-files-found: error
 
       # The built tree is passed in as the dist stage, so nothing compiles twice.
       # The image's smoke tests run in the build, so on a pull request a build
@@ -173,25 +216,13 @@ jobs:
           build-contexts: dist=dist
           outputs: ${{ needs.plan.outputs.publish == 'true' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) || 'type=cacheonly' }}
 
-      - name: Package
+      - name: Record digest
         if: needs.plan.outputs.publish == 'true'
         env:
           DIGEST: ${{ steps.image.outputs.digest }}
         run: |
-          set -euo pipefail
-          name="node-v${NODE_VERSION}-caged-linux-${NODE_ARCH}"
-          mkdir "$name"
-          cp -a dist/. "$name/"
-          tar -cJf "$name.tar.xz" "$name"
           mkdir digests
           touch "digests/${DIGEST#sha256:}"
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: needs.plan.outputs.publish == 'true'
-        with:
-          name: tarball-${{ matrix.version }}-${{ matrix.platform.arch }}
-          path: node-v${{ matrix.version }}-caged-linux-${{ matrix.platform.node_arch }}.tar.xz
-          if-no-files-found: error
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: needs.plan.outputs.publish == 'true'
