@@ -1,0 +1,48 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "local>TryGhost/renovate-config"
+  ],
+  "customManagers": [
+    {
+      "description": "Node.js releases to build, one per major, from nodejs.org.",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^versions\\.env$/"
+      ],
+      "matchStrings": [
+        "(?<depName>node\\d+)=(?<currentValue>\\d+\\.\\d+\\.\\d+)"
+      ],
+      "packageNameTemplate": "node",
+      "datasourceTemplate": "node-version",
+      "versioningTemplate": "node"
+    },
+    {
+      "description": "Keep the Corepack pin in the image current.",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^Dockerfile$/"
+      ],
+      "matchStrings": [
+        "ARG COREPACK_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)"
+      ],
+      "depNameTemplate": "corepack",
+      "datasourceTemplate": "npm"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Each line tracks one major; a new major gets its own line by hand.",
+      "matchDepNames": [
+        "node24"
+      ],
+      "allowedVersions": "^24.0.0"
+    },
+    {
+      "matchDepNames": [
+        "node26"
+      ],
+      "allowedVersions": "^26.0.0"
+    }
+  ]
+}

@@ -1,0 +1,266 @@
+name: Build
+
+# Builds Node.js with V8 pointer compression for each supported major, natively
+# on amd64 and arm64, and publishes:
+#   - ghcr.io/tryghost/node-caged:<version>-trixie-slim (and <major>-trixie-slim
+#     for the newest release of each major), a multi-arch image
+#   - a v<version> GitHub release with node-v<version>-caged-linux-<arch>.tar.xz
+#     tarballs and SHASUMS256.txt
+# both with build provenance attestations.
+#
+# versions.env lists the release built for each major, and Renovate bumps it.
+# A pull request that changes it builds and publishes whatever it lists that
+# isn't published yet, so a new Node release is out by the time its PR is
+# reviewed.
+
+on:
+  pull_request:
+    paths:
+      - versions.env
+  workflow_dispatch:
+    inputs:
+      versions:
+        description: 'Comma-separated Node versions to build (e.g. 24.23.0,26.14.0). Empty: everything in versions.env.'
+        required: false
+        type: string
+      force:
+        description: 'Rebuild even if the version is already published'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/tryghost/node-caged
+
+jobs:
+  plan:
+    name: Plan
+    # Publishing needs a write token, which pull requests from forks don't get.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      versions: ${{ steps.plan.outputs.versions }}
+      latest: ${{ steps.plan.outputs.latest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: plan
+        env:
+          INPUT_VERSIONS: ${{ inputs.versions }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          # The release each major is on; these also get the <major> tag.
+          latest=$(sed -n 's/^node[0-9]*=\([0-9.]*\)$/\1/p' versions.env | jq -Rsc 'split("\n") | map(select(. != ""))')
+          echo "versions.env: $latest"
+          if [ -n "$INPUT_VERSIONS" ]; then
+            wanted=$(jq -cn --arg v "$INPUT_VERSIONS" '$v | split(",") | map(gsub("\\s"; "") | ltrimstr("v")) | map(select(. != ""))')
+          else
+            wanted="$latest"
+          fi
+          versions='[]'
+          for v in $(jq -r '.[]' <<<"$wanted"); do
+            if [ "$FORCE" != true ] && docker buildx imagetools inspect "$IMAGE:$v-trixie-slim" >/dev/null 2>&1; then
+              echo "$v is already published"
+              continue
+            fi
+            versions=$(jq -c --arg v "$v" '. + [$v]' <<<"$versions")
+          done
+          echo "Building: $versions"
+          echo "versions=$versions" >> "$GITHUB_OUTPUT"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.version }} (${{ matrix.platform.arch }})
+    needs: plan
+    if: needs.plan.outputs.versions != '[]'
+    runs-on: ${{ matrix.platform.runner }}
+    # Compiling Node takes a couple of hours on a standard runner.
+    timeout-minutes: 330
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJSON(needs.plan.outputs.versions) }}
+        platform:
+          - { arch: amd64, node_arch: x64, runner: ubuntu-24.04 }
+          - { arch: arm64, node_arch: arm64, runner: ubuntu-24.04-arm }
+    env:
+      NODE_VERSION: ${{ matrix.version }}
+      NODE_ARCH: ${{ matrix.platform.node_arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build Node
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          target: dist
+          platforms: linux/${{ matrix.platform.arch }}
+          build-args: NODE_VERSION=${{ matrix.version }}
+          outputs: type=local,dest=dist
+
+      # The built tree is passed in as the dist stage, so nothing compiles twice.
+      - name: Build image
+        id: image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          target: image
+          platforms: linux/${{ matrix.platform.arch }}
+          build-args: NODE_VERSION=${{ matrix.version }}
+          build-contexts: dist=dist
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+
+      - name: Package
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          name="node-v${NODE_VERSION}-caged-linux-${NODE_ARCH}"
+          mkdir "$name"
+          cp -a dist/. "$name/"
+          tar -cJf "$name.tar.xz" "$name"
+          mkdir digests
+          touch "digests/${DIGEST#sha256:}"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: tarball-${{ matrix.version }}-${{ matrix.platform.arch }}
+          path: node-v${{ matrix.version }}-caged-linux-${{ matrix.platform.node_arch }}.tar.xz
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: digest-${{ matrix.version }}-${{ matrix.platform.arch }}
+          path: digests/*
+          if-no-files-found: error
+
+  publish-image:
+    name: Publish image ${{ matrix.version }}
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJSON(needs.plan.outputs.versions) }}
+    env:
+      NODE_VERSION: ${{ matrix.version }}
+      LATEST: ${{ needs.plan.outputs.latest }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: digest-${{ matrix.version }}-*
+          merge-multiple: true
+          path: digests
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create manifest
+        id: manifest
+        run: |
+          set -euo pipefail
+          tags=(-t "$IMAGE:${NODE_VERSION}-trixie-slim")
+          # The major tag only moves to the newest release of that major.
+          if jq -e --arg v "$NODE_VERSION" 'index($v) != null' <<<"$LATEST" >/dev/null; then
+            tags+=(-t "$IMAGE:${NODE_VERSION%%.*}-trixie-slim")
+          fi
+          sources=()
+          for d in digests/*; do sources+=("$IMAGE@sha256:$(basename "$d")"); done
+          docker buildx imagetools create "${tags[@]}" "${sources[@]}"
+          digest=$(docker buildx imagetools inspect "$IMAGE:${NODE_VERSION}-trixie-slim" --format '{{ json .Manifest.Digest }}' | tr -d '"')
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.manifest.outputs.digest }}
+          push-to-registry: true
+
+  release:
+    name: Release ${{ matrix.version }}
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJSON(needs.plan.outputs.versions) }}
+    env:
+      NODE_VERSION: ${{ matrix.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: tarball-${{ matrix.version }}-*
+          merge-multiple: true
+          path: dist
+
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum ./*.tar.xz | sed 's| \./| |' > SHASUMS256.txt
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: dist/*.tar.xz
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="v${NODE_VERSION}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" \
+              --title "Node.js ${NODE_VERSION} (caged)" \
+              --notes "Node.js [v${NODE_VERSION}](https://github.com/nodejs/node/releases/tag/v${NODE_VERSION}) built with \`--experimental-enable-pointer-compression\`.
+
+          Image: \`${IMAGE}:${NODE_VERSION}-trixie-slim\` (linux/amd64, linux/arm64)
+
+          Verify a tarball: \`gh attestation verify <file> --repo ${GITHUB_REPOSITORY}\`"
+          fi
