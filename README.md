@@ -63,8 +63,11 @@ except for pull requests from forks, which use the standard free ones:
 - Each isolate's heap is limited to 4 GB.
 - The flag also turns on 31-bit Smis, so integers above about 1e9 are stored as
   heap numbers.
-- Node builds this without V8's sandbox, which V8 doesn't support with
-  pointer compression; Node treats the mode as experimental.
+- Pointer compression is still `[Experimental]` in Node's build options.
+  Without `--experimental-pointer-compression-shared-cage`, as here, each
+  isolate gets its own cage and V8's sandbox stays off, as it is in the
+  official Node builds. On Node 24+ that follows V8's own defaults; Node 22's
+  warning that this mode is unsupported no longer applies.
 - Native addons built against the V8 API directly (rather than N-API) crash,
   and prebuilt binaries for those won't work. N-API addons (sharp, bcrypt, ...)
   are fine.
