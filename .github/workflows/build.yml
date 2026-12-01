@@ -9,12 +9,23 @@ name: Build
 # both with build provenance attestations.
 #
 # versions.env lists the release built for each major, and Renovate bumps it.
-# A pull request that changes it builds and publishes whatever it lists that
-# isn't published yet, so a new Node release is out by the time its PR is
-# reviewed.
+# A pull request only validates: it builds what it changes (every listed
+# version if it changes the build itself) without pushing anything. Merging a
+# versions.env change to main publishes whatever it lists that isn't published
+# yet. A Dockerfile change reaches the published images with the next bump, or
+# a dispatch with force.
 
 on:
   pull_request:
+    paths:
+      - versions.env
+      - Dockerfile
+      - docker-entrypoint.sh
+      - keys/**
+      - .github/workflows/build.yml
+  push:
+    branches:
+      - main
     paths:
       - versions.env
   workflow_dispatch:
@@ -42,8 +53,6 @@ env:
 jobs:
   plan:
     name: Plan
-    # Publishing needs a write token, which pull requests from forks don't get.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -51,12 +60,15 @@ jobs:
     outputs:
       versions: ${{ steps.plan.outputs.versions }}
       latest: ${{ steps.plan.outputs.latest }}
+      publish: ${{ github.event_name != 'pull_request' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        if: github.event_name != 'pull_request'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -66,11 +78,28 @@ jobs:
         env:
           INPUT_VERSIONS: ${{ inputs.versions }}
           FORCE: ${{ inputs.force }}
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           # The release each major is on; these also get the <major> tag.
           latest=$(sed -n 's/^node[0-9]*=\([0-9.]*\)$/\1/p' versions.env | jq -Rsc 'split("\n") | map(select(. != ""))')
           echo "versions.env: $latest"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+
+          if [ "$EVENT" = pull_request ]; then
+            # Validate what the pull request changes: the bumped versions, or
+            # every version if it touches anything but versions.env.
+            if git diff --name-only "$BASE_SHA" HEAD | grep -qvx versions.env; then
+              versions="$latest"
+            else
+              versions=$(git diff "$BASE_SHA" HEAD -- versions.env | sed -n 's/^+node[0-9]*=\([0-9.]*\)$/\1/p' | jq -Rsc 'split("\n") | map(select(. != ""))')
+            fi
+            echo "Validating: $versions"
+            echo "versions=$versions" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           if [ -n "$INPUT_VERSIONS" ]; then
             wanted=$(jq -cn --arg v "$INPUT_VERSIONS" '$v | split(",") | map(gsub("\\s"; "") | ltrimstr("v")) | map(select(. != ""))')
           else
@@ -84,15 +113,18 @@ jobs:
             fi
             versions=$(jq -c --arg v "$v" '. + [$v]' <<<"$versions")
           done
-          echo "Building: $versions"
+          echo "Publishing: $versions"
           echo "versions=$versions" >> "$GITHUB_OUTPUT"
-          echo "latest=$latest" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build ${{ matrix.version }} (${{ matrix.platform.arch }})
     needs: plan
     if: needs.plan.outputs.versions != '[]'
-    runs-on: ${{ matrix.platform.runner }}
+    # Publishing builds get the org's 16-core larger runners so a release is
+    # out sooner; pull requests (forks included) validate on the standard free
+    # runners, so they can't run up the bill. The compile runs in a Debian
+    # container, so the runner's own OS doesn't matter.
+    runs-on: ${{ needs.plan.outputs.publish == 'true' && matrix.platform.publish_runner || matrix.platform.runner }}
     # Compiling Node takes a couple of hours on a standard runner.
     timeout-minutes: 330
     permissions:
@@ -103,8 +135,8 @@ jobs:
       matrix:
         version: ${{ fromJSON(needs.plan.outputs.versions) }}
         platform:
-          - { arch: amd64, node_arch: x64, runner: ubuntu-24.04 }
-          - { arch: arm64, node_arch: arm64, runner: ubuntu-24.04-arm }
+          - { arch: amd64, node_arch: x64, runner: ubuntu-24.04, publish_runner: ubuntu-latest-16-cores }
+          - { arch: arm64, node_arch: arm64, runner: ubuntu-24.04-arm, publish_runner: ubuntu-26.04-arm64-16-cores }
     env:
       NODE_VERSION: ${{ matrix.version }}
       NODE_ARCH: ${{ matrix.platform.node_arch }}
@@ -116,12 +148,33 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        if: needs.plan.outputs.publish == 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Compiling takes hours, so the built tree is cached per version, arch and
+      # build inputs: the Dockerfile through the dist stage (stopping before the
+      # image stage, and less the Corepack pin, which only the image uses) and
+      # the release keys. A change to the image
+      # stage then rebuilds in minutes. Caches are per branch, so a pull
+      # request's compile isn't visible to main.
+      - name: Cache key
+        id: key
+        run: |
+          set -euo pipefail
+          hash=$(awk '/^FROM .* AS image$/{exit} {print}' Dockerfile | grep -v '^ARG COREPACK_VERSION=' | cat - keys/node.keys | sha256sum | cut -c1-16)
+          echo "key=node-dist-${NODE_VERSION}-${{ matrix.platform.arch }}-${hash}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        id: cache
+        with:
+          path: dist
+          key: ${{ steps.key.outputs.key }}
+
       - name: Build Node
+        if: steps.cache.outputs.cache-hit != 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
@@ -130,7 +183,33 @@ jobs:
           build-args: NODE_VERSION=${{ matrix.version }}
           outputs: type=local,dest=dist
 
+      # Saved and uploaded straight away, so a failure further on doesn't throw
+      # the compile away.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: dist
+          key: ${{ steps.key.outputs.key }}
+
+      - name: Package tarball
+        if: needs.plan.outputs.publish == 'true'
+        run: |
+          set -euo pipefail
+          name="node-v${NODE_VERSION}-caged-linux-${NODE_ARCH}"
+          mkdir "$name"
+          cp -a dist/. "$name/"
+          tar -cJf "$name.tar.xz" "$name"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: needs.plan.outputs.publish == 'true'
+        with:
+          name: tarball-${{ matrix.version }}-${{ matrix.platform.arch }}
+          path: node-v${{ matrix.version }}-caged-linux-${{ matrix.platform.node_arch }}.tar.xz
+          if-no-files-found: error
+
       # The built tree is passed in as the dist stage, so nothing compiles twice.
+      # The image's smoke tests run in the build, so on a pull request a build
+      # that succeeds is the validation, and nothing is pushed.
       - name: Build image
         id: image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
@@ -140,27 +219,18 @@ jobs:
           platforms: linux/${{ matrix.platform.arch }}
           build-args: NODE_VERSION=${{ matrix.version }}
           build-contexts: dist=dist
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          outputs: ${{ needs.plan.outputs.publish == 'true' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) || 'type=cacheonly' }}
 
-      - name: Package
+      - name: Record digest
+        if: needs.plan.outputs.publish == 'true'
         env:
           DIGEST: ${{ steps.image.outputs.digest }}
         run: |
-          set -euo pipefail
-          name="node-v${NODE_VERSION}-caged-linux-${NODE_ARCH}"
-          mkdir "$name"
-          cp -a dist/. "$name/"
-          tar -cJf "$name.tar.xz" "$name"
           mkdir digests
           touch "digests/${DIGEST#sha256:}"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: tarball-${{ matrix.version }}-${{ matrix.platform.arch }}
-          path: node-v${{ matrix.version }}-caged-linux-${{ matrix.platform.node_arch }}.tar.xz
-          if-no-files-found: error
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: needs.plan.outputs.publish == 'true'
         with:
           name: digest-${{ matrix.version }}-${{ matrix.platform.arch }}
           path: digests/*
@@ -169,6 +239,7 @@ jobs:
   publish-image:
     name: Publish image ${{ matrix.version }}
     needs: [plan, build]
+    if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -221,6 +292,7 @@ jobs:
   release:
     name: Release ${{ matrix.version }}
     needs: [plan, build]
+    if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: write

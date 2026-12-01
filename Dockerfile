@@ -27,7 +27,7 @@ ARG NODE_VERSION
 ARG RUST_VERSION
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        build-essential ca-certificates curl dirmngr gnupg python3 xz-utils \
+        build-essential ca-certificates curl dirmngr gnupg ninja-build python3 xz-utils \
     && rm -rf /var/lib/apt/lists/*
 
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
@@ -55,7 +55,10 @@ RUN set -eux; \
     tar -xJf "node-v${NODE_VERSION}.tar.xz" --strip-components=1; \
     rm "node-v${NODE_VERSION}.tar.xz" SHASUMS256.txt SHASUMS256.txt.asc
 
-RUN ./configure --prefix=/usr/local --experimental-enable-pointer-compression \
+# --ninja: make hands the build to Ninja (passing -j on), whose [done/total]
+# step counter shows how far along the build is in the log. Same compiler
+# flags as the Make build.
+RUN ./configure --ninja --prefix=/usr/local --experimental-enable-pointer-compression \
     && make -j"$(nproc)" \
     && make install DESTDIR=/out \
     && [ "$(/out/usr/local/bin/node -p 'process.config.variables.v8_enable_pointer_compression')" = 1 ]
@@ -78,7 +81,7 @@ COPY --from=dist / /usr/local/
 
 # Corepack at a pinned version on every Node: 24 bundles one, 25+ doesn't. No
 # Yarn - the official images add Yarn 1 here; package managers come from
-# Corepack instead.
+# Corepack instead (its yarn/pnpm shims fetch one on first use).
 RUN set -eux; \
     ln -s /usr/local/bin/node /usr/local/bin/nodejs; \
     npm install -g "corepack@${COREPACK_VERSION}"; \
@@ -89,8 +92,7 @@ RUN set -eux; \
     [ "$(node --version)" = "v${NODE_VERSION}" ]; \
     [ "$(node -p 'process.config.variables.v8_enable_pointer_compression')" = 1 ]; \
     npm --version; \
-    [ "$(corepack --version)" = "${COREPACK_VERSION}" ]; \
-    if command -v yarn || command -v yarnpkg; then exit 1; fi
+    [ "$(corepack --version)" = "${COREPACK_VERSION}" ]
 
 COPY docker-entrypoint.sh /usr/local/bin/
 ENTRYPOINT ["docker-entrypoint.sh"]
