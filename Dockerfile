@@ -13,7 +13,7 @@
 # below without building it again.
 
 ARG NODE_VERSION=24.23.0
-ARG COREPACK_VERSION=0.36.0
+ARG COREPACK_VERSION=0.37.0
 # Rust for Temporal, which Node 26+ builds in whenever a toolchain is present (as
 # the official binaries do) and needs rustc >= 1.86 for; trixie packages 1.85.
 # Older Node ignores it.
