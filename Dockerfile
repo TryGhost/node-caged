@@ -22,7 +22,7 @@ ARG RUST_VERSION=1.88.0
 # ---- build -----------------------------------------------------------------
 # Trixie, as the runtime below, so the binary links against the same glibc and
 # libstdc++. Its gcc 14 meets Node 26's minimum (13.2).
-FROM debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 AS build
+FROM debian:trixie@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c AS build
 ARG NODE_VERSION
 ARG RUST_VERSION
 
@@ -68,7 +68,7 @@ FROM scratch AS dist
 COPY --from=build /out/usr/local/ /
 
 # ---- image -----------------------------------------------------------------
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS image
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS image
 ARG NODE_VERSION
 ARG COREPACK_VERSION
 
